@@ -382,9 +382,10 @@ function ns.isXpFood(desc)
     and desc:find("experience", 1, true) ~= nil
 end
 
--- Potion routing by what the description restores: health, mana, another
--- resource, or a resistance. Health-and-mana both compete where the
--- larger number is; anything else unrecognized keeps.
+-- Potion routing by what the description restores: health (or life,
+-- the Classic/Forever Healthstone word), mana, another resource, or a
+-- resistance. Health-and-mana both compete where the larger number is;
+-- anything else unrecognized keeps.
 function ns.potionCategory(desc)
   for _, res in ipairs(ns.RESIST_WORDS) do
     if desc:find(res, 1, true)
@@ -398,7 +399,9 @@ function ns.potionCategory(desc)
     n = n and n:gsub(",", "")
     return tonumber(n) or 0
   end
-  local health = desc:find("health", 1, true) ~= nil
+  local healthWord = desc:find("health", 1, true) ~= nil
+    or desc:find("life", 1, true) ~= nil
+  local health = healthWord
     and (desc:find("restor", 1, true) or desc:find("replenish", 1, true)
       or desc:find("heal", 1, true) or desc:find("regen", 1, true))
   local mana = desc:find("mana", 1, true) ~= nil
@@ -407,7 +410,8 @@ function ns.potionCategory(desc)
   if health and not mana then return "healpotion" end
   if mana and not health then return "manapotion" end
   if health and mana then
-    if nearNum("health") >= nearNum("mana") then return "healpotion" end
+    local healthNum = math.max(nearNum("health"), nearNum("life"))
+    if healthNum >= nearNum("mana") then return "healpotion" end
     return "manapotion"
   end
   for _, res in ipairs(ns.RESOURCE_WORDS) do
@@ -454,6 +458,16 @@ function ns.consumableCategory(link, memo)
       return "utility"
     end
     return nil
+  end
+  -- Healthstones and mana gems live under Other (Consumable / Other
+  -- on both clients: "restores 120 life"), with modern curios and the
+  -- Generic catch-all as the same shape elsewhere. A potion-like
+  -- description there is the same confident signal as under Potion.
+  if sub == SC.Other or sub == SC.Generic
+    or sub == SC.CombatCurio or sub == SC.UtilityCurio then
+    local desc = ns.consumableDesc(link, memo)
+    if not desc or ns.isSpecialConsumable(desc) then return nil end
+    return ns.potionCategory(desc)
   end
   if sub == SC.Elixir or sub == SC.Fooddrink or sub == SC.Potion then
     local desc = ns.consumableDesc(link, memo)
@@ -1906,6 +1920,7 @@ function ns.isVendorWins(link, bag, slot, scan, guests)
   end
   if ns.isWarbound(link) and not o.oldGearWarbound then return false end
   if ns.pawnSaysUpgrade(link) then return false end
+  if ns.zygorSaysUpgrade(link) then return false end
   if ns.autoGearSaysUpgrade(link, scan) then return false end
   local auction = ns.getAuctionPrice(link, nil, guests)
   if not auction then return false end
@@ -3345,23 +3360,76 @@ function ns.autoGearScoreLink(link)
   return score
 end
 
--- The guest score, memoized per scan by link. Scans already memoize
--- their collectible answers; scores ride the same table shape on
--- scan.scores so one sweep reads each link once.
-function ns.gearScore(link, scan)
+-- Zygor guest: the Gear Advisor scorer (Retail + Forever, same
+-- global). ZGV.ItemScore:GetItemScore(link) -> score, success;
+-- ZGV.ItemScore.Upgrades:IsUpgrade(link) -> isUpgrade. Verified
+-- against the installed addon (Item-ItemScore.lua, Item-Upgrades.lua):
+-- the global is _G.ZGV on both clients. Presence-gated and
+-- pcall-guarded like every other guest; a missing or unscored read
+-- is nil/false (unknown keeps), never zero.
+function ns.zygorScoreLink(link)
   if not link then return nil end
-  local memo = scan and scan.scores
+  local root = type(_G) == "table" and _G.ZGV or nil
+  if type(root) ~= "table" then return nil end
+  local is = root.ItemScore
+  if type(is) ~= "table" or type(is.GetItemScore) ~= "function" then
+    return nil
+  end
+  local ok, score, success = pcall(is.GetItemScore, is, link)
+  if not ok or success ~= true or type(score) ~= "number" then
+    return nil
+  end
+  return score
+end
+
+-- True when Gear Advisor rates the link an upgrade. Its own validity,
+-- quest, heirloom, and slot checks own the verdict; anything it
+-- cannot score keeps by returning false.
+function ns.zygorSaysUpgrade(link)
+  if not link then return false end
+  local root = type(_G) == "table" and _G.ZGV or nil
+  if type(root) ~= "table" then return false end
+  local is = root.ItemScore
+  if type(is) ~= "table" then return false end
+  local up = is.Upgrades
+  if type(up) ~= "table" or type(up.IsUpgrade) ~= "function" then
+    return false
+  end
+  local ok, isUp = pcall(up.IsUpgrade, up, link)
+  if not ok then return false end
+  return isUp == true
+end
+
+-- One guest read through a per-scan memo, so one sweep reads each
+-- link once. A missing memo table still reads correctly, uncached.
+-- Zero memoizes as zero (a score that loses), never as unknown.
+local function memoScore(memo, link, read)
   if memo and memo[link] ~= nil then return memo[link] or nil end
-  local score = ns.autoGearScoreLink(link)
+  local score = read(link)
   if memo then memo[link] = score or false end
   return score
 end
 
--- True when the guest rates the link above anything equipped in its
+-- The guest score, memoized per scan by link. Scans already memoize
+-- their collectible answers; Zygor scores ride scan.zscores and
+-- AutoGear scores ride scan.scores so one sweep reads each link
+-- once. Zygor first (the active advisor), AutoGear as fallback;
+-- either scorer alone ranks.
+function ns.gearScore(link, scan)
+  if not link then return nil end
+  local score = memoScore(scan and scan.zscores, link, ns.zygorScoreLink)
+  if score == nil then
+    score = memoScore(scan and scan.scores, link, ns.autoGearScoreLink)
+  end
+  return score
+end
+
+-- True when AutoGear rates the link above anything equipped in its
 -- slot(s). Same slot walk as the ilvl rank; a strict improvement only,
--- so sidegrades never veto.
+-- so sidegrades never veto. AutoGear numbers only: cross-scorer
+-- comparisons belong to no veto.
 function ns.autoGearSaysUpgrade(link, scan)
-  local score = ns.gearScore(link, scan)
+  local score = memoScore(scan and scan.scores, link, ns.autoGearScoreLink)
   if not score then return false end
   if type(C_Item) ~= "table" then return false end
   if type(C_Item.GetItemInfoInstant) ~= "function" then return false end
@@ -3373,7 +3441,8 @@ function ns.autoGearSaysUpgrade(link, scan)
     if slotID then
       local eqLink = GetInventoryItemLink("player", slotID)
       if eqLink then
-        local eqScore = ns.gearScore(eqLink, scan)
+        local eqScore =
+          memoScore(scan and scan.scores, eqLink, ns.autoGearScoreLink)
         if eqScore and score > eqScore then return true end
       end
     end
@@ -3383,7 +3452,7 @@ end
 
 -- True when the bag item is weapons/armor gear at least `gap` item levels
 -- below everything equipped in its slot(s) -- or strictly lower-scored
--- wherever AutoGear rates both ends -- passing the exclusion
+-- wherever a guest advisor rates both ends -- passing the exclusion
 -- filters. Gear kept for disenchanting never qualifies (unless
 -- ignoreDE). Uncached items are skipped rather than guessed about.
 --
@@ -3552,33 +3621,63 @@ function ns.isOldGear(link, gap, ignoreDE, scan, why)
     if canDE then return stop("kept for disenchanting") end
   end
   if ns.pawnSaysUpgrade(link) then return stop("Pawn rates it an upgrade") end
+  if ns.zygorSaysUpgrade(link) then
+    return stop("Zygor rates it an upgrade")
+  end
   if ns.autoGearSaysUpgrade(link, scan) then
     return stop("AutoGear rates it an upgrade")
   end
   local slots = ns.slotPairs[equipLoc] or { ns.primarySlot[equipLoc] }
   local candLevel = C_Item.GetDetailedItemLevelInfo(link)
-  local candScore = ns.gearScore(link, scan)
-  -- Score-first: the guest outranks raw ilvl wherever it rates both
-  -- ends. Same-level gear clusters within a point or two of ilvl
-  -- while stats differ (Forever quest greens), so an ilvl gap alone
-  -- keeps nearly everything. Score mode needs the candidate plus
-  -- anything equipped in its slots scored; otherwise the ilvl gap
-  -- covers the item, and an item with neither metric keeps.
-  local useScore = candScore ~= nil
-  if useScore then
-    useScore = false
+  -- Score-first, same scorer on both ends. Zygor outranks AutoGear,
+  -- but cross-scorer numbers never compare (different scales): a
+  -- split pair falls back to the ilvl gap like an unscored one.
+  -- Same-level gear clusters within a point or two of ilvl while
+  -- stats differ (Forever quest greens), so an ilvl gap alone keeps
+  -- nearly everything. Score mode needs the candidate plus anything
+  -- equipped in its slots scored by one scorer; otherwise the ilvl
+  -- gap covers the item, and an item with neither metric keeps.
+  local zMemo, aMemo = scan and scan.zscores, scan and scan.scores
+  local candScore, eqScoreOf, useScore
+  local zc = memoScore(zMemo, link, ns.zygorScoreLink)
+  if zc ~= nil then
     for _, slotID in ipairs(slots) do
       if slotID then
         local eqLink = GetInventoryItemLink("player", slotID)
-        if eqLink and ns.gearScore(eqLink, scan) then
+        if eqLink and memoScore(zMemo, eqLink, ns.zygorScoreLink) then
+          candScore = zc
+          eqScoreOf = function(l)
+            return memoScore(zMemo, l, ns.zygorScoreLink)
+          end
           useScore = true
           break
         end
       end
     end
   end
+  if not useScore then
+    local ac = memoScore(aMemo, link, ns.autoGearScoreLink)
+    if ac ~= nil then
+      for _, slotID in ipairs(slots) do
+        if slotID then
+          local eqLink = GetInventoryItemLink("player", slotID)
+          if eqLink and memoScore(aMemo, eqLink, ns.autoGearScoreLink)
+            -- No Zygor anywhere in the pair: its numbers would
+            -- compare across scales.
+            and memoScore(zMemo, eqLink, ns.zygorScoreLink) == nil then
+            candScore = ac
+            eqScoreOf = function(l)
+              return memoScore(aMemo, l, ns.autoGearScoreLink)
+            end
+            useScore = true
+            break
+          end
+        end
+      end
+    end
+  end
   if not useScore and candLevel == nil and candScore == nil then
-    return stop("no AutoGear score")
+    return stop("no gear score")
   end
   local compared, best = false, 0
   for _, slotID in ipairs(slots) do
@@ -3586,7 +3685,7 @@ function ns.isOldGear(link, gap, ignoreDE, scan, why)
       local eqLink = GetInventoryItemLink("player", slotID)
       if eqLink then
         if useScore then
-          local eqScore = ns.gearScore(eqLink, scan)
+          local eqScore = eqScoreOf(eqLink)
           if eqScore then
             compared = true
             if eqScore > best then best = eqScore end
@@ -3676,7 +3775,7 @@ end
 -- to the consumable sale, where winners keep one stack and losers sell
 -- with a summary. The check on the row is the consent, so the ilvl
 -- gap does not apply here; every keep gate does (equipment sets,
--- transmog/toy/pet, Pawn upgrades, live quest items, heirlooms,
+-- transmog/toy/pet, Pawn/Zygor upgrades, live quest items, heirlooms,
 -- profession tools), and disenchantables divert to the disenchant list
 -- first unless ignoreDE.
 function ns.isExpansionJunk(link, bag, slot, ignoreDE, scan)
@@ -3697,6 +3796,7 @@ function ns.isExpansionJunk(link, bag, slot, ignoreDE, scan)
   if not sellPrice or sellPrice == 0 then return false end
   if ns.questKeeps(link) then return false end
   if ns.pawnSaysUpgrade(link) then return false end
+  if ns.zygorSaysUpgrade(link) then return false end
   if not ignoreDE and ns.opts().keepDisenchantable and ns.isDisenchantable(link) then
     local canDE = scan and scan.canDE
     if canDE == nil then canDE = ns.canDisenchant() end
@@ -4300,7 +4400,7 @@ function ns.ensureSettings()
       sliderOpts:SetLabelFormatter(rightLabel)
     end
     local gapInit = Settings.CreateSlider(category, s, sliderOpts,
-      "Gear this far below your equipped item level counts as old gear. When AutoGear scores both items, its score decides instead.")
+      "Gear this far below your equipped item level counts as old gear. When a gear advisor (Zygor, AutoGear) scores both items, its score decides instead.")
     ns.onSettingChanged(s, ns.refreshJunkButton)
     gateChild(gapInit, junkInit, "junkOldGear")
   end

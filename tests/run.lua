@@ -597,6 +597,26 @@ local function loadAddon(world)
       return world.gearScores[info.link]
     end
   end
+  -- Zygor guest: world.zygorScores[link] is the Gear Advisor score;
+  -- world.zygorUpgrades[link] = true means IsUpgrade flags an upgrade.
+  -- A link without a score reads as unknown, never zero.
+  if world.withZygor then
+    g.ZGV = { ItemScore = {
+      GetItemScore = function(_, link)
+        local s = world.zygorScores[link]
+        if s == nil then return -1, false, "no info yet" end
+        return s, true, "scored ok"
+      end,
+      Upgrades = {
+        IsUpgrade = function(_, link)
+          if world.zygorUpgrades[link] then
+            return true, 1, 10, 500, "ok"
+          end
+          return false, nil, 0, 0, "not upgrade"
+        end,
+      },
+    } }
+  end
 
   -- Both tocs list Compat.lua before main.lua; the harness loads the
   -- same order into one namespace.
@@ -644,6 +664,7 @@ local function newWorld()
     guildRepair = false, guildCovers = true,
     merchantOpen = true, withPawn = false, pawnUpgrades = {}, canDE = false,
     withAutoGear = false, gearScores = {},
+    withZygor = false, zygorScores = {}, zygorUpgrades = {},
     settingsReg = {}, settingsChecks = 0, settingsSliders = 0,
     settingCallbacks = {}, settingsHeaders = {}, gated = {},
     lastRegKey = nil,
@@ -3539,7 +3560,7 @@ do
   putBag(v, unranked)
   v.env.SlashCmdList.VOCVENDOR("why")
   check("missing score verdict",
-    v.printed[1] == "|cff66ccffVocVendor|r: no AutoGear score: " .. unranked)
+    v.printed[1] == "|cff66ccffVocVendor|r: no gear score: " .. unranked)
   -- Empty bags answer instead of staying silent.
   local e = newWorld()
   local nse = loadAddon(e)
@@ -3588,6 +3609,97 @@ do
   w.gearScores[gapOld] = 50
   check("unscored equipped falls back to ilvl",
     ns.isOldGear(gapOld, 30) == true)
+end
+
+-- 93b. Zygor guest: the Gear Advisor veto holds, and its score ranks
+-- like any other guest score (Forever without Pawn or AutoGear).
+do
+  local w = newWorld()
+  w.withZygor = true
+  local ns = loadAddon(w)
+  clientLoaded(w)
+  ns.opts().junkOldGear = true
+  w.equipped[1] = gear(w, { slot = "INVTYPE_HEAD", level = 400 })
+  w.zygorScores[w.equipped[1]] = 500
+  local flagged = gear(w, { slot = "INVTYPE_HEAD", level = 100, price = 100 })
+  w.zygorUpgrades[flagged] = true
+  w.zygorScores[flagged] = 900
+  putBag(w, flagged)
+  check("Zygor upgrade never sells", ns.isOldGear(flagged, 30) == false)
+  local why = {}
+  ns.isOldGear(flagged, 30, nil, nil, why)
+  check("Zygor veto verdict", why.reason == "Zygor rates it an upgrade")
+  check("veto holds in the sweep", #ns.collectOldGear() == 0)
+  w.zygorUpgrades[flagged] = nil
+  -- Lower Advisor score sells, ties keep, unknown keeps.
+  w.zygorScores[flagged] = 100
+  check("lower-scored gear sells", ns.isOldGear(flagged, 30) == true)
+  w.zygorScores[flagged] = 500
+  check("score tie keeps", ns.isOldGear(flagged, 30) == false)
+  w.zygorScores[flagged] = nil
+  w.levels[flagged] = nil
+  w.levels[w.equipped[1]] = nil
+  check("no metric keeps", ns.isOldGear(flagged, 30) == false)
+  -- Broken Advisor reads fail closed.
+  w.env.ZGV.ItemScore.GetItemScore = function() error("boom") end
+  w.env.ZGV.ItemScore.Upgrades.IsUpgrade = function() error("boom") end
+  check("broken score keeps",
+    ns.gearScore(flagged, { scores = {} }) == nil
+    and ns.zygorSaysUpgrade(flagged) == false)
+end
+
+-- 93c. Zygor first, AutoGear fallback: with both raters installed the
+-- Advisor score decides; where it cannot score, AutoGear still ranks.
+-- Same ilvl throughout, so only a score sells (gap 1 keeps ties).
+do
+  local w = newWorld()
+  w.withZygor = true
+  w.withAutoGear = true
+  local ns = loadAddon(w)
+  clientLoaded(w)
+  ns.opts().junkOldGear = true
+  w.equipped[1] = gear(w, { slot = "INVTYPE_HEAD", level = 400 })
+  w.zygorScores[w.equipped[1]] = 500
+  w.gearScores[w.equipped[1]] = 100
+  local cand = gear(w, { slot = "INVTYPE_HEAD", level = 400, price = 100 })
+  w.zygorScores[cand] = 100
+  w.gearScores[cand] = 50
+  local why = {}
+  check("Zygor outranks AutoGear",
+    ns.gearScore(cand, { scores = {} }) == 100
+    and ns.isOldGear(cand, 1, nil, nil, why) == true
+    and why.reason == "sells: score 100 vs 500 equipped")
+  -- Zygor silent on the pair: AutoGear ranks, and a split pair would
+  -- not (its numbers never compare across scales).
+  w.zygorScores[cand] = nil
+  w.zygorScores[w.equipped[1]] = nil
+  local why2 = {}
+  check("AutoGear covers Zygor gaps",
+    ns.gearScore(cand, { scores = {} }) == 50
+    and ns.isOldGear(cand, 1, nil, nil, why2) == true
+    and why2.reason == "sells: score 50 vs 100 equipped")
+end
+
+-- 93d. Zygor veto holds off the old-gear path too: expansion junk and
+-- vendor wins keep what Gear Advisor flags.
+do
+  local w = newWorld()
+  w.withZygor = true
+  local ns = loadAddon(w)
+  clientLoaded(w)
+  ns.opts().sellLegion = true
+  ns.opts().sellVendorWins = true
+  w.equipped[1] = gear(w, { slot = "INVTYPE_HEAD", level = 400 })
+  local flagged = gear(w, { level = 100, expansion = 6, price = 500 })
+  w.zygorUpgrades[flagged] = true
+  local fb, fs = putBag(w, flagged)
+  check("Zygor upgrade keeps on the expansion path",
+    ns.isExpansionJunk(flagged, fb, fs) == false)
+  w.env.Auctionator = { API = { v1 = {
+    GetAuctionPriceByItemID = function(_, _) return 99 end,
+  } } }
+  check("Zygor upgrade keeps on the vendor-wins path",
+    ns.isVendorWins(flagged, fb, fs) == false)
 end
 
 -- 94. MERCHANT_SHOW sells even when the merchant frame is not shown
@@ -4977,6 +5089,41 @@ do
   w.deferred[#w.deferred]()
   check("mixed confirm names the winner",
     w.printed[#w.printed]:find("filled ammo: 14x " .. arrows, 1, true) ~= nil)
+end
+
+-- 127. Healthstones compete for VV Health: Consumable / Other with the
+-- Classic/Forever "restores N life" word ranks as a healing potion, so a
+-- 120-life Minor Healthstone outranks a 70-to-90 healing potion.
+do
+  local w = newWorld()
+  local ns = loadAddon(w)
+  clientLoaded(w)
+  ns.opts().useMacros = true
+  local SC = w.env.Enum.ItemConsumableSubclass
+  local function cat(sub, desc)
+    return ns.consumableCategory(use(w, { sub = sub, desc = desc }))
+  end
+  check("healthstone life routes to healpotion",
+    cat(SC.Other, "use: instantly restores 120 life. (2 min cooldown)")
+      == "healpotion")
+  check("retail health percent routes to healpotion",
+    cat(SC.Other, "use: instantly restores 25% health. (1 min cooldown)")
+      == "healpotion")
+  check("mana gem routes to manapotion",
+    cat(SC.Other, "use: restores 10% mana. (2 min cooldown)") == "manapotion")
+  local potion = use(w, { sub = SC.Potion, price = 50,
+    desc = "use: restores 70 to 90 health." })
+  local stone = use(w, { sub = SC.Other, price = 0,
+    desc = "use: instantly restores 120 life. (2 min cooldown)." })
+  putStack(w, potion, 1)
+  putStack(w, stone, 1)
+  w.frame.onEvent(nil, "BAG_UPDATE_DELAYED")
+  check("healthstone outranks the weaker potion",
+    w.macros["VV Health"]
+      and w.macros["VV Health"].body
+        == "#showtooltip\n/use item:" .. w.itemIDs[stone])
+  check("unsellable stone never reaches the sale",
+    #ns.collectConsumableSale() == 0)
 end
 
 print("ok - " .. passed .. " checks passed")

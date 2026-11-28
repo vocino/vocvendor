@@ -60,7 +60,7 @@ Settings > AddOns > VocVendor, or `/vv config`:
 - Guild funds first (default on)
 - Chat announcements (default on)
 - Old gear counts as junk (default off)
-- Old gear ilvl gap (1-100, default 30: 1 sells anything worse than equipped; AutoGear-scored gear sells on a strictly lower score instead)
+- Old gear ilvl gap (1-100, default 30: 1 sells anything worse than equipped; advisor-scored gear sells on a strictly lower score instead)
 - Also sell Bind on Equip (default off: BoE can sell on the auction house)
 - Also sell Warbound (default off: alts can use it through the warbank)
 - Compare auction prices (default on: with Auctionator, TradeSkillMaster, or Oribos Exchange installed, gear worth more on the auction house is held back with its reason instead of sold)
@@ -83,13 +83,13 @@ a new sale category stays off until you check it.
 
 Grays go through Blizzard's own junk sale, the same call the Sell
 Junk button makes (kept grays sit out while the rest sell one by one). Old gear is weapons and armor at least the
-configured gap below everything you wear in that slot (when AutoGear
+configured gap below everything you wear in that slot (when a gear advisor
 scores both items, anything it scores strictly lower sells instead), never
 heirlooms, never profession tools (fishing poles, skinning knives,
 mining picks, and profession tools and gear are tools, not gear,
 whatever is equipped), never anything in a saved equipment
-set, never anything AutoGear rates above what you wear when it is
-installed (the same veto Pawn gives on retail), never anything
+set, never anything Zygor Gear Advisor rates an upgrade when it is
+installed (the same veto Pawn gives on retail, and AutoGear on Forever), never anything
 Pawn flags as an upgrade when Pawn is
 installed, never BoE or Warbound unless you opt them in, and never an
 uncollected transmog appearance, toy, or pet. On Retail, check an
@@ -97,7 +97,7 @@ expansion and the gap no longer applies to it: every vendorable item
 from a checked expansion sells, whatever the type, except confidently
 placed consumables, which defer to the consumable sale (winners keep
 their stack there instead), with the same gates holding
-(equipment sets, transmog and toys and pets, Pawn upgrades, live quest
+(equipment sets, transmog and toys and pets, Pawn and Zygor upgrades, live quest
 items, heirlooms, profession tools, auction value). Disenchantables still divert to the
 disenchant list first for enchanters. Each
 candidate is re-checked by bag slot right before it sells, so a bag
