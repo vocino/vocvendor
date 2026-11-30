@@ -242,6 +242,29 @@ function ns.priceGuests()
   if type(OEMarketInfo) == "function" then guests.oribos = OEMarketInfo end
   return guests
 end
+-- Display names for the detected price guests, in lookup order. Feeds
+-- the options readout so the panel names what it is using.
+function ns.priceSourceNames(guests)
+  guests = guests or ns.priceGuests()
+  local names = {}
+  if guests.auctionator then names[#names + 1] = "Auctionator" end
+  if guests.tsm then names[#names + 1] = "TradeSkillMaster" end
+  if guests.oribos then names[#names + 1] = "Oribos Exchange" end
+  return names
+end
+-- Short readout for the options row: "Auctionator + TSM", or "no data"
+-- when no guest is installed. Read at panel build; guests load before
+-- this addon (OptionalDeps), so it holds for the session.
+function ns.priceSourceLabel(guests)
+  local short = { Auctionator = "Auctionator",
+    TradeSkillMaster = "TSM", ["Oribos Exchange"] = "Oribos" }
+  local parts = {}
+  for _, guest in ipairs(ns.priceSourceNames(guests)) do
+    parts[#parts + 1] = short[guest] or guest
+  end
+  if #parts == 0 then return "no data" end
+  return table.concat(parts, " + ")
+end
 function ns.getAuctionPrice(link, itemID, guests)
   if not link and not itemID then return nil end
   if not itemID and link then itemID = ns.itemID(link) end
@@ -4452,8 +4475,14 @@ function ns.ensureSettings()
     "Sell losing consumables automatically on every vendor visit. Off shows a confirm list first.",
     ns.refreshConsumablePopup),
     consumeInit, "sellConsumables")
-  check("compareAuction", "Compare auction prices",
-    "Skip vendor sale when auction data says the auction house or disenchanting nets more. Needs Auctionator, TradeSkillMaster, or Oribos Exchange.")
+  do
+    local sources = ns.priceSourceNames()
+    local using = #sources > 0
+      and (" Using now: " .. table.concat(sources, ", ") .. ".")
+      or " None detected: install one of the three to compare."
+    check("compareAuction", "Compare auction prices (" .. ns.priceSourceLabel() .. ")",
+      "Skip vendor sale when auction data says the auction house or disenchanting nets more. Needs Auctionator, TradeSkillMaster, or Oribos Exchange." .. using)
+  end
   check("sellVendorWins", "Sell when vendor beats auction",
     "Sell bag items the vendor buys for more than the auction house nets after the 5% cut, using Auctionator, TradeSkillMaster, or Oribos Exchange data. Items without price data keep; BoE needs Also sell Bind on Equip, Warbound needs Also sell Warbound, and kept disenchantables still divert.")
   check("keepDisenchantable", "Keep disenchantable gear",

@@ -1350,6 +1350,34 @@ do
   check("vendor wins default off", w.settingsReg["VocVendor_sellVendorWins"].default == false)
 end
 
+-- 27b. The compare row names the auction data in use.
+do
+  local w = newWorld()
+  local ns = loadAddon(w)
+  check("no guest names", #ns.priceSourceNames() == 0)
+  check("no guests labeled no data", ns.priceSourceLabel() == "no data")
+  w.env.Auctionator = { API = { v1 = {} } }
+  w.env.TSM_API = {
+    ToItemString = function() end,
+    GetCustomPriceValue = function() end,
+  }
+  w.env.OEMarketInfo = function() end
+  check("guest names in lookup order",
+    table.concat(ns.priceSourceNames(), ",") == "Auctionator,TradeSkillMaster,Oribos Exchange")
+  check("short guest label",
+    ns.priceSourceLabel() == "Auctionator + TSM + Oribos")
+  clientLoaded(w)
+  check("compare row names guests",
+    w.settingsReg["VocVendor_compareAuction"].label:find("Auctionator + TSM + Oribos", 1, true) ~= nil)
+end
+do
+  local w = newWorld()
+  loadAddon(w)
+  clientLoaded(w)
+  check("compare row admits no data",
+    w.settingsReg["VocVendor_compareAuction"].label:find("(no data)", 1, true) ~= nil)
+end
+
 -- 28. Compartment click opens the addon's Settings category.
 do
   local w = newWorld()
