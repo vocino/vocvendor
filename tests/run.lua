@@ -2106,6 +2106,60 @@ do
   check("broken DE guarded", ns.getDisenchantValue("item:de") == nil)
 end
 
+-- 61b. TSM auction falls back realm -> region -> history -> floor; a
+-- broken source or conversion just yields no opinion.
+do
+  local w = newWorld()
+  local ns = loadAddon(w)
+  w.itemIDs["item:tsmfb"] = 778
+  w.env.TSM_API = {
+    ToItemString = function(input) return "i:" .. tostring(input) end,
+    GetCustomPriceValue = function(src)
+      if src == "DBMarket" then return nil end
+      if src == "DBRegionMarketAvg" then return 2000 end
+      return nil
+    end,
+  }
+  check("tsm fallback to region", ns.getAuctionPrice("item:tsmfb") == 2000)
+  check("tsm itemID-only", ns.getAuctionPrice(nil, 778) == 2000)
+  w.env.TSM_API.GetCustomPriceValue = function(src)
+    if src == "DBMarket" then error("boom") end
+    if src == "DBHistorical" then return 1500 end
+    return nil
+  end
+  check("tsm broken source falls through", ns.getAuctionPrice("item:tsmfb") == 1500)
+  w.env.TSM_API.GetCustomPriceValue = function() return nil end
+  check("tsm no data no opinion", ns.getAuctionPrice("item:tsmfb") == nil)
+  w.env.TSM_API.ToItemString = function() return nil end
+  check("tsm nil conversion guarded", ns.getAuctionPrice("item:tsmfb") == nil)
+  w.env.TSM_API.ToItemString = function() error("boom") end
+  check("tsm erroring conversion guarded", ns.getAuctionPrice("item:tsmfb") == nil)
+end
+
+-- 61c. TSM Destroy feeds the disenchant value after Auctionator; broken
+-- TSM never breaks the lookup.
+do
+  local w = newWorld()
+  local ns = loadAddon(w)
+  w.itemIDs["item:tsmde"] = 889
+  w.env.TSM_API = {
+    ToItemString = function(input) return "i:" .. tostring(input) end,
+    GetCustomPriceValue = function(src)
+      if src == "Destroy" then return 4000 end
+      return nil
+    end,
+  }
+  check("tsm DE by Destroy", ns.getDisenchantValue("item:tsmde") == 4000)
+  check("tsm DE itemID-only", ns.getDisenchantValue(nil, 889) == 4000)
+  w.env.Auctionator = { API = { v1 = {
+    GetDisenchantPriceByItemLink = function() return 5000 end,
+  } } }
+  check("auctionator DE preferred", ns.getDisenchantValue("item:tsmde") == 5000)
+  w.env.Auctionator = nil
+  w.env.TSM_API.GetCustomPriceValue = function() error("boom") end
+  check("broken tsm DE guarded", ns.getDisenchantValue("item:tsmde") == nil)
+end
+
 -- 62. The vendor sale skips whatever the auction math favors, and says why.
 do
   local w = newWorld()

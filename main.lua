@@ -257,12 +257,9 @@ function ns.getAuctionPrice(link, itemID, guests)
       if ok and type(price) == "number" and price > 0 then return price end
     end
   end
-  if guests.tsm and link then
-    local okStr, itemStr = pcall(guests.tsm.ToItemString, link)
-    if okStr and itemStr then
-      local ok, price = pcall(guests.tsm.GetCustomPriceValue, "DBMarket", itemStr)
-      if ok and type(price) == "number" and price > 0 then return price end
-    end
+  if guests.tsm and (link or itemID) then
+    local price = ns.tsmPrice(link, itemID, ns.TSM_AUCTION_SOURCES, guests)
+    if price then return price end
   end
   if guests.oribos then
     local info = {}
@@ -271,6 +268,40 @@ function ns.getAuctionPrice(link, itemID, guests)
       if tonumber(info.market) and info.market > 0 then return info.market end
       if tonumber(info.region) and info.region > 0 then return info.region end
     end
+  end
+  return nil
+end
+-- TradeSkillMaster price sources, verified against the installed addon
+-- (App/API.lua + LibTSMTypes ItemString/CustomString + LibTSMApp
+-- Crafting/Config): ToItemString(link) -> itemString (nil when it cannot
+-- convert); GetCustomPriceValue(source, itemString) -> number or nil (no
+-- data is nil, never an error). Source keys are case-insensitive. Auction
+-- falls back realm -> region -> history -> floor so a thin realm still
+-- has an opinion; disenchant reads Destroy, which follows the player's
+-- own destroyValueSource (mats valued at market).
+ns.TSM_AUCTION_SOURCES = { "DBMarket", "DBRegionMarketAvg", "DBHistorical", "DBMinBuyout" }
+ns.TSM_DE_SOURCES = { "Destroy" }
+-- One TSM item-string conversion serving a source list in order: the
+-- first positive price wins. Link preferred; a bare itemID converts the
+-- same way TSM's own ItemString.Get does. Every call is pcall-guarded,
+-- so a missing conversion or a broken source just yields no opinion.
+function ns.tsmPrice(link, itemID, sources, guests)
+  guests = guests or ns.priceGuests()
+  local tsm = guests.tsm
+  if not tsm then return nil end
+  if type(tsm.ToItemString) ~= "function"
+    or type(tsm.GetCustomPriceValue) ~= "function" then
+    return nil
+  end
+  local input = link or (itemID and tostring(itemID) or nil)
+  if not input then return nil end
+  local okStr, itemStr = pcall(tsm.ToItemString, input)
+  if not okStr or type(itemStr) ~= "string" or itemStr == "" then
+    return nil
+  end
+  for _, src in ipairs(sources or {}) do
+    local ok, price = pcall(tsm.GetCustomPriceValue, src, itemStr)
+    if ok and type(price) == "number" and price > 0 then return price end
   end
   return nil
 end
@@ -288,6 +319,10 @@ function ns.getDisenchantValue(link, itemID, guests)
       local ok, price = pcall(api.GetDisenchantPriceByItemID, "VocVendor", itemID)
       if ok and type(price) == "number" and price > 0 then return price end
     end
+  end
+  if guests.tsm and (link or itemID) then
+    local price = ns.tsmPrice(link, itemID, ns.TSM_DE_SOURCES, guests)
+    if price then return price end
   end
   return nil
 end
